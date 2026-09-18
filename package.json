@@ -1,0 +1,44 @@
+{
+    "name": "prettier-plugin-xml-salesforce",
+    "description": "A Prettier plugin for formatting XML files in Salesforce projects",
+    "version": "1.0.0",
+    "author": {
+        "name": "Dmitry Kovalev",
+        "email": "kov.dmm@gmail.com",
+        "url": "https://github.com/kovdmm"
+    },
+    "license": "MIT",
+    "files": [
+        "src"
+    ],
+    "repository": {
+        "type": "git",
+        "url": "git+https://github.com/kovdmm/prettier-plugin-xml-salesforce.git"
+    },
+    "keywords": [
+        "salesforce",
+        "formula-fields",
+        "validation-rules",
+        "prettier",
+        "xml",
+        "format",
+        "formatting"
+    ],
+    "scripts": {
+        "format": "prettier --write .",
+        "test": "node --experimental-vm-modules node_modules/jest/bin/jest.js"
+    },
+    "type": "module",
+    "exports": "./src/plugin.js",
+    "types": "./types/plugin.d.ts",
+    "dependencies": {
+        "@prettier/plugin-xml": "^3.4.2"
+    },
+    "peerDependencies": {
+        "prettier": "^3.0.0"
+    },
+    "devDependencies": {
+        "jest": "^30.5.2",
+        "prettier": "^3.9.8"
+    }
+}
