@@ -1,39 +1,89 @@
-// Canonical formatter for Salesforce formula expressions used inside XML metadata
-// (<errorConditionFormula>, <filterFormula>, <formula>, <validationFormula>, <defaultValue>).
-//
-// Style rules (project convention):
-//   - AND(...) / OR(...) are ALWAYS expanded: one argument per line, 4-space indent.
-//   - Infix boolean operators && / || are converted to AND() / OR().
-//   - The concat operator & is left untouched (NOT rewritten to +); long & / +
-//     chains wrap one operand per line when they exceed printWidth.
-//   - Other function calls stay on a single line unless they exceed printWidth.
-//   - Entities are unescaped to their literal characters, EXCEPT the structurally
-//     significant &lt; &gt; &amp; which stay escaped.
+/**
+ * @file Canonical formatter for Salesforce formula expressions used inside XML metadata
+ * (<errorConditionFormula>, <filterFormula>, <formula>, <validationFormula>, <defaultValue>).
+ *
+ * Style rules (project convention):
+ *   - AND(...) / OR(...) are ALWAYS expanded: one argument per line, one indent level deep.
+ *   - Infix boolean operators && / || are converted to AND() / OR().
+ *   - The concat operator & is left untouched (NOT rewritten to +); long & / +
+ *     chains wrap one operand per line when they exceed printWidth.
+ *   - Other function calls stay on a single line unless they exceed printWidth.
+ *   - Entities are unescaped to their literal characters, EXCEPT the structurally
+ *     significant &lt; &gt; &amp; which stay escaped.
+ */
 
+/**
+ * @typedef {object} FormatOptions Prettier options that affect formula layout.
+ * @property {number} [printWidth] Maximum line width (default 120).
+ * @property {number} [tabWidth] Spaces per indentation level (default 4).
+ * @property {boolean} [useTabs] Indent with tabs instead of spaces (default false).
+ */
+
+/**
+ * @typedef {object} Token
+ * @property {"ident" | "number" | "string" | "op" | "lparen" | "rparen" | "comma"} type
+ * @property {string} [value] Source text of the token (absent for punctuation).
+ */
+
+/**
+ * @typedef {object} FormulaNode AST node produced by the parser and rewritten by the transform.
+ * @property {"Call" | "Binary" | "Unary" | "Group" | "Ident" | "Number" | "String"} type
+ * @property {string} [name] Function name (Call).
+ * @property {FormulaNode[]} [args] Call arguments (Call).
+ * @property {boolean} [fromOperator] True when a Call was produced from && / || (Call).
+ * @property {string} [op] Operator (Binary, Unary).
+ * @property {FormulaNode} [left] Left operand (Binary).
+ * @property {FormulaNode} [right] Right operand (Binary).
+ * @property {FormulaNode} [operand] Operand (Unary).
+ * @property {FormulaNode} [expr] Wrapped expression (Group).
+ * @property {string} [value] Literal text (Ident, Number, String).
+ */
+
+/** XML tags whose content is a Salesforce formula. */
 const FORMULA_TAGS = ["errorConditionFormula", "filterFormula", "formula", "validationFormula", "defaultValue"];
-// <defaultValue> is also used for plain literals (e.g. checkbox "true") and flow elements with nested tags,
-// so it is only treated as a formula when it contains a function call.
+
+/**
+ * Tags that only sometimes hold a formula. <defaultValue> is also used for plain literals
+ * (e.g. checkbox "true") and flow elements with nested tags, so it is only treated as a
+ * formula when it contains a function call.
+ */
 const CONDITIONAL_FORMULA_TAGS = new Set(["defaultValue"]);
+
+/** Fallback for Prettier's printWidth. */
 const DEFAULT_PRINT_WIDTH = 120;
+
+/** Fallback for Prettier's tabWidth. */
 const DEFAULT_TAB_WIDTH = 4;
 
 //#region Options
-/** @typedef {{printWidth?: number, tabWidth?: number, useTabs?: boolean}} FormatOptions */
-
-// Prettier-style formatting options; every field is optional and falls back to a default.
+/**
+ * Fills in defaults for every formatting option.
+ * @param {FormatOptions} [options] Possibly partial Prettier options.
+ * @returns {Required<FormatOptions>} Fully resolved options.
+ */
 const resolveOptions = ({ printWidth, tabWidth, useTabs } = {}) => ({
     printWidth: printWidth > 0 ? printWidth : DEFAULT_PRINT_WIDTH,
     tabWidth: tabWidth > 0 ? tabWidth : DEFAULT_TAB_WIDTH,
     useTabs: Boolean(useTabs),
 });
 
-// Visual width of leading whitespace, counting each tab as tabWidth columns.
+/**
+ * Measures the visual width of leading whitespace, counting each tab as tabWidth columns.
+ * @param {string} whitespace Spaces and/or tabs.
+ * @param {number} tabWidth Columns per tab.
+ * @returns {number} Width in columns.
+ */
 const visualWidth = (whitespace, tabWidth) => {
     return [...whitespace].reduce((width, char) => width + (char === "\t" ? tabWidth : 1), 0);
 };
 //#endregion
 
 //#region Entities
+/**
+ * Decodes the XML entities (&lt; &gt; &amp; &quot; &apos; and numeric references) to literal characters.
+ * @param {string} text Raw XML text content.
+ * @returns {string} Text with entities unescaped.
+ */
 const decodeEntities = (text) => {
     return text.replaceAll(/&(lt|gt|amp|quot|apos|#\d+|#x[0-9a-fA-F]+);/g, (match, entity) => {
         switch (entity) {
@@ -58,7 +108,11 @@ const decodeEntities = (text) => {
     });
 };
 
-// Re-escape only the characters that must remain entities in XML text content.
+/**
+ * Re-escapes only the characters that must remain entities in XML text content.
+ * @param {string} text Decoded formula text.
+ * @returns {string} Text safe to place between XML tags.
+ */
 const encodeForXml = (text) => {
     return text.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 };
@@ -68,6 +122,12 @@ const encodeForXml = (text) => {
 const TWO_CHAR_OPERATORS = new Set(["&&", "||", "<=", ">=", "<>", "!=", "=="]);
 const SINGLE_CHAR_OPERATORS = new Set(["=", "<", ">", "+", "-", "*", "/", "^", "&", "!"]);
 
+/**
+ * Splits a formula into tokens.
+ * @param {string} input Decoded formula text.
+ * @returns {Token[]} The token stream.
+ * @throws {Error} On an unterminated merge field or an unexpected character.
+ */
 const tokenize = (input) => {
     const tokens = [];
     let index = 0;
@@ -189,6 +249,12 @@ const PRECEDENCE = {
 };
 const RIGHT_ASSOCIATIVE = new Set(["^"]);
 
+/**
+ * Parses a token stream into an AST using precedence climbing.
+ * @param {Token[]} tokens Tokens from {@link tokenize}.
+ * @returns {FormulaNode} Root of the AST.
+ * @throws {Error} On unexpected or trailing tokens.
+ */
 const parse = (tokens) => {
     let position = 0;
     const peek = () => tokens[position];
@@ -279,6 +345,12 @@ const parse = (tokens) => {
 //#region Transform (&& -> AND, || -> OR)
 const ATOMIC_TYPES = new Set(["Call", "Ident", "Number", "String"]);
 
+/**
+ * Appends a node to `out`, merging the arguments of an operator-derived AND/OR with the same name.
+ * @param {FormulaNode} node Operand of an && / || chain.
+ * @param {string} name "AND" or "OR".
+ * @param {FormulaNode[]} out Accumulator for the flattened arguments.
+ */
 const flattenBoolean = (node, name, out) => {
     if (node.type === "Call" && node.fromOperator && node.name === name) {
         out.push(...node.args);
@@ -290,9 +362,15 @@ const flattenBoolean = (node, name, out) => {
 // Used only by the disabled structural-IF simplification below; re-enable together.
 // const isBooleanLiteral = (node, value) => node.type === "Ident" && node.value === value;
 
-// Bare identifiers that are language constants and get normalized to upper case.
+/** Bare identifiers that are language constants and get normalized to upper case. */
 const UPPERCASE_CONSTANTS = new Set(["TRUE", "FALSE", "NULL"]);
 
+/**
+ * Rewrites the AST to the project's canonical form: && / || become AND() / OR(), ! becomes NOT(),
+ * <> becomes !=, function names and TRUE/FALSE/NULL are upper-cased, redundant parentheses are dropped.
+ * @param {FormulaNode} node AST node from {@link parse}.
+ * @returns {FormulaNode} The rewritten node.
+ */
 const transform = (node) => {
     switch (node.type) {
         case "Binary": {
@@ -360,6 +438,11 @@ const transform = (node) => {
 //#endregion
 
 //#region Printer
+/**
+ * Renders a node on a single line.
+ * @param {FormulaNode} node Node to print.
+ * @returns {string} Single-line text.
+ */
 const renderInline = (node) => {
     switch (node.type) {
         case "Call":
@@ -375,6 +458,11 @@ const renderInline = (node) => {
     }
 };
 
+/**
+ * Checks whether a node contains an AND() or OR() call anywhere in its subtree.
+ * @param {FormulaNode} node Node to inspect.
+ * @returns {boolean} True if a boolean call is present.
+ */
 const containsBooleanCall = (node) => {
     switch (node.type) {
         case "Call":
@@ -392,6 +480,11 @@ const containsBooleanCall = (node) => {
 
 const BREAKABLE_BINARY_OPS = new Set(["+", "&"]);
 
+/**
+ * Flattens a left-nested chain of the same binary operator, e.g. ((a & b) & c) into [a, b, c].
+ * @param {FormulaNode} node Binary node at the top of the chain.
+ * @returns {FormulaNode[]} Operands in source order.
+ */
 const flattenBinaryChain = (node) => {
     const { op } = node;
     const parts = [];
@@ -407,6 +500,12 @@ const flattenBinaryChain = (node) => {
     return parts;
 };
 
+/**
+ * Creates a layout-aware renderer bound to an indentation base and options.
+ * @param {string} baseIndent Leading indentation of the owning tag.
+ * @param {Required<FormatOptions>} options Resolved options.
+ * @returns {(node: FormulaNode, level: number, startColumnOverride?: number) => string} Render function.
+ */
 const createRenderer = (baseIndent, { printWidth, tabWidth, useTabs }) => {
     const indentUnit = useTabs ? "\t" : " ".repeat(tabWidth);
     const indentAt = (level) => baseIndent + indentUnit.repeat(level);
