@@ -63,6 +63,8 @@ NOT( ISBLANK( End_Date__c) )
 
 This allows easier readability and maintainability of complex Salesforce formulas within XML files. This functionality works under `xmlFormulaFormat` option.
 
+The formatted body follows Prettier's `printWidth`, `tabWidth` and `useTabs` options. Formula tags are `<formula>`, `<errorConditionFormula>`, `<validationFormula>` and `<defaultValue>` (the latter only when it contains a formula, so plain values like `true` are left alone).
+
 #### Salesforce Limitations
 
 Formula fields in Salesforce have a character limit, and overly complex formulas may exceed this limit when formatted with additional line breaks and indentation. Developers should be aware of this limitation when using the plugin to format formula tags.

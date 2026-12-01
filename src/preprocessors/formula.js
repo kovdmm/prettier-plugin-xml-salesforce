@@ -1,5 +1,5 @@
 // Canonical formatter for Salesforce formula expressions used inside XML metadata
-// (<errorConditionFormula>, <formula>, <validationFormula>).
+// (<errorConditionFormula>, <filterFormula>, <formula>, <validationFormula>, <defaultValue>).
 //
 // Style rules (project convention):
 //   - AND(...) / OR(...) are ALWAYS expanded: one argument per line, 4-space indent.
@@ -10,9 +10,28 @@
 //   - Entities are unescaped to their literal characters, EXCEPT the structurally
 //     significant &lt; &gt; &amp; which stay escaped.
 
-const FORMULA_TAGS = ["errorConditionFormula", "formula", "validationFormula"];
-const INDENT_UNIT = "    ";
+const FORMULA_TAGS = ["errorConditionFormula", "filterFormula", "formula", "validationFormula", "defaultValue"];
+// <defaultValue> is also used for plain literals (e.g. checkbox "true") and flow elements with nested tags,
+// so it is only treated as a formula when it contains a function call.
+const CONDITIONAL_FORMULA_TAGS = new Set(["defaultValue"]);
 const DEFAULT_PRINT_WIDTH = 120;
+const DEFAULT_TAB_WIDTH = 4;
+
+//#region Options
+/** @typedef {{printWidth?: number, tabWidth?: number, useTabs?: boolean}} FormatOptions */
+
+// Prettier-style formatting options; every field is optional and falls back to a default.
+const resolveOptions = ({ printWidth, tabWidth, useTabs } = {}) => ({
+    printWidth: printWidth > 0 ? printWidth : DEFAULT_PRINT_WIDTH,
+    tabWidth: tabWidth > 0 ? tabWidth : DEFAULT_TAB_WIDTH,
+    useTabs: Boolean(useTabs),
+});
+
+// Visual width of leading whitespace, counting each tab as tabWidth columns.
+const visualWidth = (whitespace, tabWidth) => {
+    return [...whitespace].reduce((width, char) => width + (char === "\t" ? tabWidth : 1), 0);
+};
+//#endregion
 
 //#region Entities
 const decodeEntities = (text) => {
@@ -80,6 +99,17 @@ const tokenize = (input) => {
             }
             tokens.push({ type: "string", value });
             index = cursor;
+            continue;
+        }
+
+        // Flow merge field reference, e.g. {!$Record.BillingCity}: kept verbatim as a single identifier.
+        if (char === "{" && input[index + 1] === "!") {
+            const end = input.indexOf("}", index);
+            if (end === -1) {
+                throw new Error(`Unterminated merge field at position ${index}`);
+            }
+            tokens.push({ type: "ident", value: input.slice(index, end + 1) });
+            index = end + 1;
             continue;
         }
 
@@ -377,9 +407,10 @@ const flattenBinaryChain = (node) => {
     return parts;
 };
 
-const createRenderer = (baseIndent, printWidth) => {
-    const indentAt = (level) => baseIndent + INDENT_UNIT.repeat(level);
-    const columnAt = (level) => baseIndent.length + level * INDENT_UNIT.length;
+const createRenderer = (baseIndent, { printWidth, tabWidth, useTabs }) => {
+    const indentUnit = useTabs ? "\t" : " ".repeat(tabWidth);
+    const indentAt = (level) => baseIndent + indentUnit.repeat(level);
+    const columnAt = (level) => visualWidth(baseIndent, tabWidth) + level * tabWidth;
 
     const render = (node, level, startColumnOverride) => {
         const startColumn = startColumnOverride ?? columnAt(level);
@@ -430,13 +461,13 @@ const createRenderer = (baseIndent, printWidth) => {
  * Formats a single formula expression string according to the project convention.
  * @param {string} source Decoded formula text (no XML entities for < > &).
  * @param {string} baseIndent Leading indentation of the owning tag.
- * @param {number} printWidth Maximum line width before non-boolean calls break.
+ * @param {FormatOptions} [options] Prettier options (printWidth, tabWidth, useTabs).
  * @param {number} [topStartColumn] Column where the top-level expression begins (tag-aware).
  * @returns {string} The formatted formula (single- or multi-line, without tags).
  */
-export const formatFormulaExpression = (source, baseIndent, printWidth, topStartColumn) => {
+export const formatFormulaExpression = (source, baseIndent, options, topStartColumn) => {
     const ast = transform(parse(tokenize(source)));
-    const render = createRenderer(baseIndent, printWidth);
+    const render = createRenderer(baseIndent, resolveOptions(options));
     return render(ast, 0, topStartColumn);
 };
 
@@ -444,10 +475,11 @@ export const formatFormulaExpression = (source, baseIndent, printWidth, topStart
  * Rewrites every formula tag in the given XML source with a canonically formatted body.
  * Parse failures leave the original tag untouched so malformed input is never corrupted.
  * @param {string} source The full XML metadata source.
- * @param {number} [printWidth] Maximum line width (defaults to 120).
+ * @param {FormatOptions} [options] Prettier options (printWidth, tabWidth, useTabs).
  * @returns {string} The source with formula tags reformatted.
  */
-export const normalizeFormulasInSource = (source, printWidth = DEFAULT_PRINT_WIDTH) => {
+export const normalizeFormulasInSource = (source, options) => {
+    const resolved = resolveOptions(options);
     const tagPattern = new RegExp(`^([ \\t]*)<(${FORMULA_TAGS.join("|")})>([\\s\\S]*?)</\\2>`, "gm");
     return source.replace(tagPattern, (fullMatch, baseIndent, tag, rawInner) => {
         try {
@@ -455,9 +487,12 @@ export const normalizeFormulasInSource = (source, printWidth = DEFAULT_PRINT_WID
             if (decoded === "") {
                 return fullMatch;
             }
+            if (CONDITIONAL_FORMULA_TAGS.has(tag) && (rawInner.includes("<") || !decoded.includes("("))) {
+                return fullMatch;
+            }
             const openTagLength = tag.length + 2; // "<" + tag + ">"
-            const topStartColumn = baseIndent.length + openTagLength;
-            const body = formatFormulaExpression(decoded, baseIndent, printWidth, topStartColumn);
+            const topStartColumn = visualWidth(baseIndent, resolved.tabWidth) + openTagLength;
+            const body = formatFormulaExpression(decoded, baseIndent, resolved, topStartColumn);
             const encoded = encodeForXml(body);
             // Multi-line formulas get a blank-of-newline before and after the body for readability;
             // single-line formulas stay inline. xmlWhitespaceSensitivity:preserve keeps these newlines.

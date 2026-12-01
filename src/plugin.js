@@ -19,7 +19,7 @@ const preprocess = (text, opts) => {
         preprocessedText = normalizeFlowTagsInSource(preprocessedText);
     }
     if (opts?.xmlFormulaFormat) {
-        preprocessedText = normalizeFormulasInSource(preprocessedText, opts.printWidth);
+        preprocessedText = normalizeFormulasInSource(preprocessedText, opts);
     }
     return preprocessedText;
 };
