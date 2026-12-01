@@ -1,3 +1,4 @@
+import { describe, expect, it } from "vitest";
 import { formatFormulaExpression, normalizeFormulasInSource, __testables } from "../../src/preprocessors/formula.js";
 
 const { decodeEntities, encodeForXml } = __testables;
