@@ -56,6 +56,16 @@ const FORMULA_TAGS = [
  */
 const CONDITIONAL_FORMULA_TAGS = new Set(["defaultValue", "expression"]);
 
+/**
+ * Flow tags. Flows are versioned, so any difference from what Salesforce returns on retrieve creates
+ * a new flow version per deploy. Salesforce trims the whitespace right inside the tag, so these tags
+ * get no wrapping line breaks.
+ */
+const FLOW_FORMULA_TAGS = new Set(["expression", "filterFormula"]);
+
+/** Formulas longer than this after formatting get no added layout (see normalizeFormulasInSource). */
+const MAX_FORMATTED_LENGTH = 2000;
+
 /** Fallback for Prettier's printWidth. */
 const DEFAULT_PRINT_WIDTH = 120;
 
@@ -578,8 +588,19 @@ export const formatFormulaExpression = (source, baseIndent, options, topStartCol
 };
 
 /**
+ * Formats a formula on a single line with no indentation or line breaks, keeping only the
+ * canonical rewrites (operators, upper-casing, entities, spacing). Used for very long formulas.
+ * @param {string} source Decoded formula text (no XML entities for < > &).
+ * @returns {string} The single-line formula.
+ */
+const compactFormulaExpression = (source) => renderInline(transform(parse(tokenize(source))));
+
+/**
  * Rewrites every formula tag in the given XML source with a canonically formatted body.
  * Parse failures leave the original tag untouched so malformed input is never corrupted.
+ * A formula whose formatted body exceeds {@link MAX_FORMATTED_LENGTH} characters gets no layout:
+ * it keeps its own line breaks if it has any (entities decoded, line ends trimmed), otherwise it
+ * is written on a single line.
  * @param {string} source The full XML metadata source.
  * @param {FormatOptions} [options] Prettier options (printWidth, tabWidth, useTabs).
  * @returns {string} The source with formula tags reformatted.
@@ -596,13 +617,24 @@ export const normalizeFormulasInSource = (source, options) => {
             if (CONDITIONAL_FORMULA_TAGS.has(tag) && (rawInner.includes("<") || !decoded.includes("("))) {
                 return fullMatch;
             }
+            const isFlowTag = FLOW_FORMULA_TAGS.has(tag);
             const openTagLength = tag.length + 2; // "<" + tag + ">"
             const topStartColumn = visualWidth(baseIndent, resolved.tabWidth) + openTagLength;
-            const body = formatFormulaExpression(decoded, baseIndent, resolved, topStartColumn);
+            const formatted = formatFormulaExpression(decoded, baseIndent, resolved, topStartColumn);
+            let body = formatted;
+            if (formatted.length > MAX_FORMATTED_LENGTH) {
+                if (decoded.includes("\n")) {
+                    // Already broken into lines: keep the author's layout, only decode entities and trim line ends.
+                    const kept = decodeEntities(rawInner).replaceAll(/[ \t]+(?=\r?\n)/g, "");
+                    return `${baseIndent}<${tag}>${encodeForXml(kept)}</${tag}>`;
+                }
+                body = compactFormulaExpression(decoded);
+            }
             const encoded = encodeForXml(body);
-            // Multi-line formulas get a blank-of-newline before and after the body for readability;
-            // single-line formulas stay inline. xmlWhitespaceSensitivity:preserve keeps these newlines.
-            if (encoded.includes("\n")) {
+            // Multi-line formulas get a newline before and after the body for readability; single-line
+            // formulas and flow tags (see FLOW_FORMULA_TAGS) stay inline, with continuation lines indented.
+            // xmlWhitespaceSensitivity:preserve keeps these newlines.
+            if (encoded.includes("\n") && !isFlowTag) {
                 return `${baseIndent}<${tag}>\n${baseIndent}${encoded}\n${baseIndent}</${tag}>`;
             }
             return `${baseIndent}<${tag}>${encoded}</${tag}>`;

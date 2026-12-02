@@ -67,7 +67,7 @@ The formatted body follows Prettier's `printWidth`, `tabWidth` and `useTabs` opt
 
 #### Salesforce Limitations
 
-Formula fields in Salesforce have a character limit, and overly complex formulas may exceed this limit when formatted with additional line breaks and indentation. Developers should be aware of this limitation when using the plugin to format formula tags.
+Formula fields in Salesforce have a character limit, and overly complex formulas may exceed this limit when formatted with additional line breaks and indentation. To stay clear of it, a formula whose formatted body would exceed 2000 characters gets no added layout: if it is already split into lines they are kept as written, otherwise it is written on a single line.
 
 | Limit           | Value           |
 | --------------- | --------------- |

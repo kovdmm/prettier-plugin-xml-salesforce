@@ -180,19 +180,30 @@ describe("formulaFormatter", () => {
             const source = "        <filterFormula>AND({!$Record.A__c}, ISCHANGED({!$Record.B__c}))</filterFormula>";
             expect(normalizeFormulasInSource(source)).toBe(
                 lines(
-                    "        <filterFormula>",
-                    "        AND(",
+                    "        <filterFormula>AND(",
                     "            {!$Record.A__c},",
                     "            ISCHANGED({!$Record.B__c})",
-                    "        )",
-                    "        </filterFormula>",
+                    "        )</filterFormula>",
                 ),
             );
         });
 
-        it.each(["defaultValue", "expression"])("formats a <%s> that holds a formula", (tag) => {
-            expect(normalizeFormulasInSource(`    <${tag}>CASE(A__c ,\n&apos;x&apos;, 1,\n0)</${tag}>`)).toBe(
-                `    <${tag}>CASE(A__c, 'x', 1, 0)</${tag}>`,
+        it("adds no line break right inside a flow tag, which Salesforce would trim", () => {
+            const source = "        <expression>TEXT(A__c) &amp; B__c</expression>";
+            expect(normalizeFormulasInSource(source, { printWidth: 30 })).toBe(
+                lines("        <expression>TEXT(A__c) &amp;", "        B__c</expression>"),
+            );
+        });
+
+        it("formats a <defaultValue> that holds a formula, with literal quotes", () => {
+            expect(
+                normalizeFormulasInSource("    <defaultValue>CASE(A__c ,\n&apos;x&apos;, 1,\n0)</defaultValue>"),
+            ).toBe("    <defaultValue>CASE(A__c, 'x', 1, 0)</defaultValue>");
+        });
+
+        it.each(["expression", "filterFormula"])("formats a flow <%s> with literal quotes", (tag) => {
+            expect(normalizeFormulasInSource(`    <${tag}>CASE(A__c, &apos;x&apos;, &quot;y&quot;, 0)</${tag}>`)).toBe(
+                `    <${tag}>CASE(A__c, 'x', "y", 0)</${tag}>`,
             );
         });
 
@@ -213,6 +224,24 @@ describe("formulaFormatter", () => {
             expect(normalizeFormulasInSource("\t<formula>AND(A__c, B__c)</formula>", { useTabs: true })).toBe(
                 lines("\t<formula>", "\tAND(", "\t\tA__c,", "\t\tB__c", "\t)", "\t</formula>"),
             );
+        });
+
+        it("writes a formula on a single line when its formatted body exceeds 2000 characters", () => {
+            const fields = Array.from({ length: 200 }, (_, index) => `Field_${index}__c`);
+            const source = `    <formula>and(  ${fields.join("  ,  ")}  )</formula>`;
+            expect(normalizeFormulasInSource(source)).toBe(`    <formula>AND(${fields.join(", ")})</formula>`);
+        });
+
+        it("keeps the existing lines of a formula over 2000 characters, decoding entities", () => {
+            const fields = Array.from({ length: 200 }, (_, index) => `Field_${index}__c`);
+            const source = `    <formula>\n  AND(  \n${fields.map((field) => `      ${field} = &quot;x&quot;`).join(",\n")}\n  )\n    </formula>`;
+            const expected = source.replaceAll("&quot;", '"').replace("AND(  ", "AND(");
+            expect(normalizeFormulasInSource(source)).toBe(expected);
+        });
+
+        it("formats a formula whose formatted body fits within 2000 characters", () => {
+            const args = Array.from({ length: 20 }, (_, index) => `Field_${index}__c`).join(", ");
+            expect(normalizeFormulasInSource(`    <formula>AND(${args})</formula>`)).not.toContain(`AND(${args})`);
         });
 
         // Current parser limits: these inputs are skipped rather than reformatted.
