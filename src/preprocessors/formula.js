@@ -1,6 +1,6 @@
 /**
  * @file Canonical formatter for Salesforce formula expressions used inside XML metadata
- * (<errorConditionFormula>, <filterFormula>, <formula>, <validationFormula>, <defaultValue>).
+ * (<errorConditionFormula>, <filterFormula>, <formula>, <validationFormula>, <defaultValue>, <expression>).
  *
  * Style rules (project convention):
  *   - AND(...) / OR(...) are ALWAYS expanded: one argument per line, one indent level deep.
@@ -40,14 +40,21 @@
  */
 
 /** XML tags whose content is a Salesforce formula. */
-const FORMULA_TAGS = ["errorConditionFormula", "filterFormula", "formula", "validationFormula", "defaultValue"];
+const FORMULA_TAGS = [
+    "errorConditionFormula",
+    "filterFormula",
+    "formula",
+    "validationFormula",
+    "defaultValue",
+    "expression",
+];
 
 /**
- * Tags that only sometimes hold a formula. <defaultValue> is also used for plain literals
- * (e.g. checkbox "true") and flow elements with nested tags, so it is only treated as a
- * formula when it contains a function call.
+ * Tags that only sometimes hold a formula. <defaultValue> and <expression> are also used for
+ * plain literals (e.g. checkbox "true"), flow references and elements with nested tags, so they
+ * are only treated as a formula when they contain a function call.
  */
-const CONDITIONAL_FORMULA_TAGS = new Set(["defaultValue"]);
+const CONDITIONAL_FORMULA_TAGS = new Set(["defaultValue", "expression"]);
 
 /** Fallback for Prettier's printWidth. */
 const DEFAULT_PRINT_WIDTH = 120;

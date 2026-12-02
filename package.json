@@ -1,7 +1,7 @@
 {
     "name": "prettier-plugin-xml-salesforce",
     "description": "A Prettier plugin for formatting XML files in Salesforce projects",
-    "version": "1.1.0",
+    "version": "1.1.1",
     "author": {
         "name": "Dmitry Kovalev",
         "email": "kov.dmm@gmail.com",
@@ -9,7 +9,8 @@
     },
     "license": "MIT",
     "files": [
-        "src"
+        "src",
+        "types"
     ],
     "repository": {
         "type": "git",

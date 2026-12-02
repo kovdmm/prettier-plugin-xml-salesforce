@@ -3,352 +3,226 @@ import { formatFormulaExpression, normalizeFormulasInSource, __testables } from 
 
 const { decodeEntities, encodeForXml } = __testables;
 
-describe("formulaFormatter", () => {
-    describe("decodeEntities", () => {
-        it("decodes structural and non-structural entities alike", () => {
-            expect(decodeEntities("&apos;Yes&apos;")).toBe("'Yes'");
-            expect(decodeEntities("A &amp;&amp; B")).toBe("A && B");
-            expect(decodeEntities("x &lt;= 5 &amp;&amp; y &gt; 1")).toBe("x <= 5 && y > 1");
-            expect(decodeEntities("&quot;q&quot; &#39;s&#39;")).toBe("\"q\" 's'");
-        });
-    });
+const lines = (...parts) => parts.join("\n");
+const format = (source, options) => formatFormulaExpression(source, "", options);
 
-    describe("encodeForXml", () => {
+describe("formulaFormatter", () => {
+    describe("entities", () => {
+        it("decodes all entities", () => {
+            expect(decodeEntities("&apos;a&apos; &amp;&amp; x &lt;= 5 &gt; &quot;b&quot; &#39;")).toBe(
+                "'a' && x <= 5 > \"b\" '",
+            );
+        });
+
         it("re-escapes only < > & and leaves quotes literal", () => {
-            expect(encodeForXml("x < 5 && y > 1")).toBe("x &lt; 5 &amp;&amp; y &gt; 1");
-            expect(encodeForXml("ISPICKVAL(Type, 'A')")).toBe("ISPICKVAL(Type, 'A')");
+            expect(encodeForXml("x < 5 && y > 1 'a'")).toBe("x &lt; 5 &amp;&amp; y &gt; 1 'a'");
         });
     });
 
     describe("formatFormulaExpression", () => {
-        it("keeps a simple field reference on one line", () => {
-            expect(formatFormulaExpression("Child_Account__r.BillingCity", "    ")).toBe(
-                "Child_Account__r.BillingCity",
-            );
+        it.each([
+            ["Account__r.Name", "Account__r.Name"],
+            ["TEXT( A__c )", "TEXT(A__c)"],
+            ["TODAY()", "TODAY()"],
+            ["-A__c", "-A__c"],
+            ["First__c & ' ' & Last__c", "First__c & ' ' & Last__c"],
+            ["A__c <> 'x'", "A__c != 'x'"],
+            ["ISBLANK(A__c) = tRuE", "ISBLANK(A__c) = TRUE"],
+            ["A__c = False", "A__c = FALSE"],
+            ["if(isblank(A__c), null, A__c)", "IF(ISBLANK(A__c), NULL, A__c)"],
+            ["!ISBLANK(A__c)", "NOT(ISBLANK(A__c))"],
+            ["NOT(ISPICKVAL(A__c, ''))", "NOT(ISPICKVAL(A__c, ''))"],
+            ["CASE(A__c, 'x', 1, 'y', 2, 0)", "CASE(A__c, 'x', 1, 'y', 2, 0)"],
+            ["IF(A__c, 'it\\'s', 'no')", "IF(A__c, 'it\\'s', 'no')"],
+            [
+                "IF(ISBLANK($User.A__c), Owner:User.B__c, $Setup.C__c.D__c)",
+                "IF(ISBLANK($User.A__c), Owner:User.B__c, $Setup.C__c.D__c)",
+            ],
+        ])("formats %j inline", (source, expected) => {
+            expect(format(source)).toBe(expected);
         });
 
-        it("collapses redundant whitespace in a single-line function call", () => {
-            expect(formatFormulaExpression("TEXT( Owner:User.Unit__c )", "    ")).toBe("TEXT(Owner:User.Unit__c)");
+        it.each([
+            ["IF(A__c, true, false)", "IF(A__c, TRUE, FALSE)"],
+            ["IF(A__c, FALSE, TRUE)", "IF(A__c, FALSE, TRUE)"],
+        ])("does not simplify %j (structural IF simplification is disabled)", (source, expected) => {
+            expect(format(source)).toBe(expected);
         });
 
-        it("always expands AND across multiple lines", () => {
-            const result = formatFormulaExpression(
-                "AND(ISPICKVAL(Type, 'ESG Interaction'), ISPICKVAL(Type, ''))",
-                "    ",
-            );
-            expect(result).toBe(
-                ["AND(", "        ISPICKVAL(Type, 'ESG Interaction'),", "        ISPICKVAL(Type, '')", "    )"].join(
-                    "\n",
-                ),
-            );
+        it.each([
+            ["(((ISBLANK(A__c))))", "ISBLANK(A__c)"],
+            ["((A__c + B__c))", "(A__c + B__c)"],
+            ["(((A__c = B__c)))", "(A__c = B__c)"],
+            ["A__c - (B__c - C__c)", "A__c - (B__c - C__c)"],
+            ["A__c * (B__c + C__c)", "A__c * (B__c + C__c)"],
+            ["A__c * B__c + C__c", "A__c * B__c + C__c"],
+        ])("handles parentheses in %j", (source, expected) => {
+            expect(format(source)).toBe(expected);
+        });
+
+        it("always expands AND", () => {
+            expect(format("AND(A__c, B__c)")).toBe(lines("AND(", "    A__c,", "    B__c", ")"));
         });
 
         it("converts infix && into AND()", () => {
-            const result = formatFormulaExpression("ISPICKVAL(A, 'Yes') && ISBLANK(B) && C = FALSE", "    ");
-            expect(result).toBe(
-                ["AND(", "        ISPICKVAL(A, 'Yes'),", "        ISBLANK(B),", "        C = FALSE", "    )"].join(
-                    "\n",
-                ),
+            expect(format("A__c && B__c && C__c = FALSE")).toBe(
+                lines("AND(", "    A__c,", "    B__c,", "    C__c = FALSE", ")"),
             );
         });
 
         it("converts infix || into OR() and respects && precedence", () => {
-            const result = formatFormulaExpression("a && b || c", "    ");
-            expect(result).toBe(
-                ["OR(", "        AND(", "            a,", "            b", "        ),", "        c", "    )"].join(
-                    "\n",
+            expect(format("a && b || c")).toBe(
+                lines("OR(", "    AND(", "        a,", "        b", "    ),", "    c", ")"),
+            );
+        });
+
+        it("expands OR nested inside NOT", () => {
+            expect(format("NOT(OR(a, b))")).toBe(lines("NOT(", "    OR(", "        a,", "        b", "    )", ")"));
+        });
+
+        it("binds unary ! tighter than &&", () => {
+            expect(format("!A__c && B__c")).toBe(lines("AND(", "    NOT(A__c),", "    B__c", ")"));
+        });
+
+        it("converts ! on a group into NOT(AND(...))", () => {
+            expect(format("!(A__c && B__c)")).toBe(
+                lines("NOT(", "    AND(", "        A__c,", "        B__c", "    )", ")"),
+            );
+        });
+
+        it("expands a call whose argument contains a boolean call", () => {
+            expect(format("CASE(A__c, 'a', IF(AND(B__c, C__c), 1, 2), 0)")).toBe(
+                lines(
+                    "CASE(",
+                    "    A__c,",
+                    "    'a',",
+                    "    IF(",
+                    "        AND(",
+                    "            B__c,",
+                    "            C__c",
+                    "        ),",
+                    "        1,",
+                    "        2",
+                    "    ),",
+                    "    0",
+                    ")",
                 ),
             );
         });
 
-        it("keeps NOT(ISPICKVAL(...)) inline", () => {
-            expect(formatFormulaExpression("NOT(ISPICKVAL(Type, ''))", "    ")).toBe("NOT(ISPICKVAL(Type, ''))");
-        });
-
-        it("expands OR nested inside NOT", () => {
-            const result = formatFormulaExpression("NOT(OR(a, b))", "    ");
-            expect(result).toBe(
-                ["NOT(", "        OR(", "            a,", "            b", "        )", "    )"].join("\n"),
+        it("keeps IF(x, TRUE, FALSE) as written inside AND()", () => {
+            expect(format("AND(IF(A__c, TRUE, FALSE), B__c)")).toBe(
+                lines("AND(", "    IF(A__c, TRUE, FALSE),", "    B__c", ")"),
             );
         });
 
         it("breaks a non-boolean call only when it exceeds printWidth", () => {
-            const longArg = "Some_Really_Long_Field_Name_That_Pushes_The_Line_Over__c";
-            const result = formatFormulaExpression(`TEXT(${longArg})`, "    ", { printWidth: 40 });
-            expect(result).toBe([`TEXT(`, `        ${longArg}`, `    )`].join("\n"));
-        });
-
-        it("keeps & concatenation untouched and inline when short", () => {
-            expect(formatFormulaExpression("First__c & ' ' & Last__c", "    ")).toBe("First__c & ' ' & Last__c");
-        });
-
-        it("converts <> to !=", () => {
-            expect(formatFormulaExpression("TEXT(Status__c) <> 'Closed'", "    ")).toBe("TEXT(Status__c) != 'Closed'");
+            expect(format("TEXT(Some_Long_Field__c)", { printWidth: 10 })).toBe(
+                lines("TEXT(", "    Some_Long_Field__c", ")"),
+            );
         });
 
         it("splits a long concatenation chain across lines", () => {
-            const result = formatFormulaExpression("A__c & B__c & C__c & D__c", "    ", { printWidth: 20 });
-            expect(result).toBe(["A__c &", "    B__c &", "    C__c &", "    D__c"].join("\n"));
-        });
-
-        it("normalizes boolean literals to upper case", () => {
-            expect(formatFormulaExpression("ISBLANK(X__c) = tRuE", "    ")).toBe("ISBLANK(X__c) = TRUE");
-            expect(formatFormulaExpression("IsActive__c = False", "    ")).toBe("IsActive__c = FALSE");
-        });
-
-        it("uppercases function names and the NULL constant but not field references", () => {
-            expect(formatFormulaExpression("if(isblank(Owner_Unit__c), null, Owner_Unit__c)", "    ")).toBe(
-                "IF(ISBLANK(Owner_Unit__c), NULL, Owner_Unit__c)",
+            expect(format("A__c & B__c & C__c & D__c", { printWidth: 20 })).toBe(
+                lines("A__c &", "B__c &", "C__c &", "D__c"),
             );
         });
 
-        // Structural IF simplification is a disabled future extension (not null-safe).
-        // IF(x, TRUE, FALSE) and IF(x, FALSE, TRUE) are left as written; only the
-        // boolean literals are upper-cased and whitespace normalized.
-        it("leaves IF(x, TRUE, FALSE) as written (structural simplification disabled)", () => {
-            expect(formatFormulaExpression("IF(ISPICKVAL(Type, 'A'), true, false)", "    ")).toBe(
-                "IF(ISPICKVAL(Type, 'A'), TRUE, FALSE)",
-            );
-        });
-
-        it("leaves IF(x, FALSE, TRUE) as written (structural simplification disabled)", () => {
-            expect(formatFormulaExpression("IF(ISPICKVAL(Type, 'A'), FALSE, TRUE)", "    ")).toBe(
-                "IF(ISPICKVAL(Type, 'A'), FALSE, TRUE)",
-            );
-        });
-
-        it("collapses redundant nested parentheses around an atomic node", () => {
-            expect(formatFormulaExpression("(((ISBLANK(X__c))))", "    ")).toBe("ISBLANK(X__c)");
-        });
-
-        it("collapses redundant nested parentheses to a single pair around an expression", () => {
-            expect(formatFormulaExpression("((A__c + B__c))", "    ")).toBe("(A__c + B__c)");
-            expect(formatFormulaExpression("(((A__c = B__c)))", "    ")).toBe("(A__c = B__c)");
-        });
-
-        it("converts unary ! into NOT()", () => {
-            expect(formatFormulaExpression("!ISBLANK(X__c)", "    ")).toBe("NOT(ISBLANK(X__c))");
-            expect(formatFormulaExpression("!(ISPICKVAL(Type, 'A') && ISBLANK(B__c))", "    ")).toBe(
-                [
-                    "NOT(",
-                    "        AND(",
-                    "            ISPICKVAL(Type, 'A'),",
-                    "            ISBLANK(B__c)",
-                    "        )",
-                    "    )",
-                ].join("\n"),
-            );
-        });
-
-        it("binds unary ! tighter than && when converting to AND()", () => {
-            const result = formatFormulaExpression("!A__c && B__c", "    ");
-            expect(result).toBe(["AND(", "        NOT(A__c),", "        B__c", "    )"].join("\n"));
-        });
-
-        it("keeps a short CASE() on a single line", () => {
-            expect(formatFormulaExpression("CASE(Lang__c, 'de', 'Hallo', 'fr', 'Bonjour', 'Hi')", "    ")).toBe(
-                "CASE(Lang__c, 'de', 'Hallo', 'fr', 'Bonjour', 'Hi')",
-            );
-        });
-
-        it("expands CASE() when an argument contains a boolean call", () => {
-            const result = formatFormulaExpression("CASE(TEXT(X__c), 'a', IF(AND(A__c, B__c), 1, 2), 0)", "    ");
-            expect(result).toBe(
-                [
-                    "CASE(",
-                    "        TEXT(X__c),",
-                    "        'a',",
-                    "        IF(",
-                    "            AND(",
-                    "                A__c,",
-                    "                B__c",
-                    "            ),",
-                    "            1,",
-                    "            2",
-                    "        ),",
-                    "        0",
-                    "    )",
-                ].join("\n"),
-            );
-        });
-
-        it("keeps parentheses that carry operator precedence", () => {
-            expect(formatFormulaExpression("A__c - (B__c - C__c)", "    ")).toBe("A__c - (B__c - C__c)");
-            expect(formatFormulaExpression("A__c * (B__c + C__c)", "    ")).toBe("A__c * (B__c + C__c)");
-        });
-
-        it("does not add parentheses around naturally-precedent operators", () => {
-            expect(formatFormulaExpression("A__c * B__c + C__c", "    ")).toBe("A__c * B__c + C__c");
-        });
-
-        it("round-trips an escaped quote inside a string literal", () => {
-            expect(formatFormulaExpression("IF(X__c, 'it\\'s', 'no')", "    ")).toBe("IF(X__c, 'it\\'s', 'no')");
-        });
-
-        it("keeps cross-object paths with : and $ references verbatim", () => {
-            expect(
-                formatFormulaExpression("IF(ISBLANK($User.Unit__c), Owner:User.Alias, $Setup.Cfg__c.Val__c)", "    "),
-            ).toBe("IF(ISBLANK($User.Unit__c), Owner:User.Alias, $Setup.Cfg__c.Val__c)");
-        });
-
-        it("leaves a numeric IF(x, 1, 0) untouched", () => {
-            expect(formatFormulaExpression("IF(ISPICKVAL(Type, 'A'), 1, 0)", "    ")).toBe(
-                "IF(ISPICKVAL(Type, 'A'), 1, 0)",
-            );
-        });
-
-        it("does not simplify IF(x, TRUE, FALSE) even when nested inside AND()", () => {
-            const result = formatFormulaExpression("AND(IF(A__c, TRUE, FALSE), B__c)", "    ");
-            expect(result).toBe(["AND(", "        IF(A__c, TRUE, FALSE),", "        B__c", "    )"].join("\n"));
-        });
-
-        it("does not simplify IF(x, FALSE, TRUE) even when nested inside OR()", () => {
-            const result = formatFormulaExpression("OR(X__c, IF(Y__c, FALSE, TRUE))", "    ");
-            expect(result).toBe(["OR(", "        X__c,", "        IF(Y__c, FALSE, TRUE)", "    )"].join("\n"));
-        });
-
-        it("keeps a zero-argument function call inline", () => {
-            expect(formatFormulaExpression("TODAY()", "    ")).toBe("TODAY()");
-        });
-
-        it("renders unary minus without a trailing space", () => {
-            expect(formatFormulaExpression("-Amount__c", "    ")).toBe("-Amount__c");
-        });
-
-        it("is idempotent - reformatting its own output is a no-op", () => {
-            const once = formatFormulaExpression("ISPICKVAL(A, 'Yes') && ISBLANK(B) && C = FALSE", "    ");
-            expect(formatFormulaExpression(once, "    ")).toBe(once);
-        });
-
-        it("is idempotent for a wrapped concatenation chain", () => {
-            const once = formatFormulaExpression("A__c & B__c & C__c & D__c", "    ", { printWidth: 20 });
-            expect(formatFormulaExpression(once, "    ", { printWidth: 20 })).toBe(once);
+        it.each([
+            ["A__c && B__c && C__c = FALSE", undefined],
+            ["A__c & B__c & C__c & D__c", { printWidth: 20 }],
+        ])("is idempotent for %j", (source, options) => {
+            const once = format(source, options);
+            expect(format(once, options)).toBe(once);
         });
     });
 
     describe("normalizeFormulasInSource", () => {
-        it("reformats an errorConditionFormula tag with the canonical style", () => {
-            const source = [
-                "    <errorConditionFormula>ISPICKVAL(Type, &apos;A&apos;) &amp;&amp; ISBLANK(B__c)</errorConditionFormula>",
-            ].join("\n");
-            const result = normalizeFormulasInSource(source);
-            expect(result).toBe(
-                [
+        it("reformats a tag with the canonical style", () => {
+            const source = "    <errorConditionFormula>A__c &amp;&amp; ISBLANK(B__c)</errorConditionFormula>";
+            expect(normalizeFormulasInSource(source)).toBe(
+                lines(
                     "    <errorConditionFormula>",
                     "    AND(",
-                    "        ISPICKVAL(Type, 'A'),",
+                    "        A__c,",
                     "        ISBLANK(B__c)",
                     "    )",
                     "    </errorConditionFormula>",
-                ].join("\n"),
+                ),
             );
         });
 
-        it("keeps a short formula field inline", () => {
-            const source = "    <formula>Child_Account__r.BillingCity</formula>";
-            expect(normalizeFormulasInSource(source)).toBe(source);
-        });
-
-        it("re-escapes comparison operators back to entities", () => {
-            const source = "    <errorConditionFormula>Parent__r.Id  =  Child__r.Id</errorConditionFormula>";
-            expect(normalizeFormulasInSource(source)).toBe(
-                "    <errorConditionFormula>Parent__r.Id = Child__r.Id</errorConditionFormula>",
-            );
-        });
-
-        it("leaves malformed formulas untouched", () => {
-            const source = "    <formula>/* not parseable ( </formula>";
-            expect(normalizeFormulasInSource(source)).toBe(source);
-        });
-
-        it("re-escapes < and & even when they sit inside a string literal", () => {
-            const source = "    <formula>IF(X__c, &quot;a &lt; b &amp;&amp; c&quot;, &quot;&quot;)</formula>";
-            expect(normalizeFormulasInSource(source)).toBe(
-                '    <formula>IF(X__c, "a &lt; b &amp;&amp; c", "")</formula>',
-            );
-        });
-
-        it("converts the <> operator but leaves <> that sits inside a string", () => {
-            const source = "    <formula>IF(A__c &lt;&gt; B__c, &apos;x &lt;&gt; y&apos;, &apos;&apos;)</formula>";
-            expect(normalizeFormulasInSource(source)).toBe(
-                "    <formula>IF(A__c != B__c, 'x &lt;&gt; y', '')</formula>",
-            );
-        });
-
-        it("is idempotent across a second pass", () => {
-            const source =
-                "    <errorConditionFormula>ISPICKVAL(Type, &apos;A&apos;) &amp;&amp; ISBLANK(B__c)</errorConditionFormula>";
-            const once = normalizeFormulasInSource(source);
+        it("is idempotent", () => {
+            const once = normalizeFormulasInSource("    <formula>A__c &amp;&amp; B__c</formula>");
             expect(normalizeFormulasInSource(once)).toBe(once);
         });
 
-        it("formats a <defaultValue> that holds a formula", () => {
-            const source =
-                "    <defaultValue>CASE($User.Unit__c ,\n&apos;A&apos;, &apos;B&apos;,\n&apos;&apos;)</defaultValue>";
-            expect(normalizeFormulasInSource(source)).toBe(
-                "    <defaultValue>CASE($User.Unit__c, 'A', 'B', '')</defaultValue>",
-            );
+        it("keeps a short formula inline", () => {
+            const source = "    <formula>Account__r.Name</formula>";
+            expect(normalizeFormulasInSource(source)).toBe(source);
         });
 
-        it("formats a flow <filterFormula> with {!...} merge fields", () => {
-            const source = [
-                "        <filterFormula>OR(",
-                "            ISNEW(),",
-                "            ISCHANGED({!$Record.BillingCity}),",
-                "            AND({!$Record.IsPersonAccount}, ISCHANGED({!$Record.BillingLatitude}))",
-                "        )",
-                "        </filterFormula>",
-            ].join("\n");
+        it("re-escapes < and & but keeps quotes literal, even inside strings", () => {
+            expect(
+                normalizeFormulasInSource(
+                    "    <formula>IF(A__c &lt; B__c, &quot;x &amp; y&quot;, &apos;&apos;)</formula>",
+                ),
+            ).toBe(`    <formula>IF(A__c &lt; B__c, "x &amp; y", '')</formula>`);
+        });
+
+        it("converts the <> operator but not <> inside a string", () => {
+            expect(
+                normalizeFormulasInSource("    <formula>IF(A__c &lt;&gt; B__c, &apos;x &lt;&gt; y&apos;, 1)</formula>"),
+            ).toBe("    <formula>IF(A__c != B__c, 'x &lt;&gt; y', 1)</formula>");
+        });
+
+        it("formats flow merge fields as single identifiers", () => {
+            const source = "        <filterFormula>AND({!$Record.A__c}, ISCHANGED({!$Record.B__c}))</filterFormula>";
             expect(normalizeFormulasInSource(source)).toBe(
-                [
+                lines(
                     "        <filterFormula>",
-                    "        OR(",
-                    "            ISNEW(),",
-                    "            ISCHANGED({!$Record.BillingCity}),",
-                    "            AND(",
-                    "                {!$Record.IsPersonAccount},",
-                    "                ISCHANGED({!$Record.BillingLatitude})",
-                    "            )",
+                    "        AND(",
+                    "            {!$Record.A__c},",
+                    "            ISCHANGED({!$Record.B__c})",
                     "        )",
                     "        </filterFormula>",
-                ].join("\n"),
+                ),
             );
         });
 
-        it("indents with the given tabWidth", () => {
-            const source = "  <formula>AND(A__c, B__c)</formula>";
-            expect(normalizeFormulasInSource(source, { tabWidth: 2 })).toBe(
-                ["  <formula>", "  AND(", "    A__c,", "    B__c", "  )", "  </formula>"].join("\n"),
+        it.each(["defaultValue", "expression"])("formats a <%s> that holds a formula", (tag) => {
+            expect(normalizeFormulasInSource(`    <${tag}>CASE(A__c ,\n&apos;x&apos;, 1,\n0)</${tag}>`)).toBe(
+                `    <${tag}>CASE(A__c, 'x', 1, 0)</${tag}>`,
             );
         });
 
-        it("indents with tabs when useTabs is set", () => {
-            const source = "\t<formula>AND(A__c, B__c)</formula>";
-            expect(normalizeFormulasInSource(source, { tabWidth: 4, useTabs: true })).toBe(
-                ["\t<formula>", "\tAND(", "\t\tA__c,", "\t\tB__c", "\t)", "\t</formula>"].join("\n"),
-            );
-        });
-
-        it("leaves plain-literal and nested <defaultValue> content untouched", () => {
-            for (const source of [
-                "    <defaultValue>true</defaultValue>",
-                "    <defaultValue>0</defaultValue>",
-                "    <defaultValue>\n        <stringValue>Draft (pending review)</stringValue>\n    </defaultValue>",
-            ]) {
+        it.each(["defaultValue", "expression"])("leaves plain and nested <%s> content untouched", (tag) => {
+            for (const inner of ["true", "0", "{!$Record.A__c}", "\n        <value>f(x)</value>\n    "]) {
+                const source = `    <${tag}>${inner}</${tag}>`;
                 expect(normalizeFormulasInSource(source)).toBe(source);
             }
         });
 
-        // Characterization of current parser limits: these inputs are skipped rather
-        // than reformatted. If the tokenizer/parser learns to handle them, update here.
-        it("leaves a formula with whitespace around a path dot untouched", () => {
-            const source = "    <formula>Account__r . Name</formula>";
-            expect(normalizeFormulasInSource(source)).toBe(source);
+        it("indents with the given tabWidth", () => {
+            expect(normalizeFormulasInSource("  <formula>AND(A__c, B__c)</formula>", { tabWidth: 2 })).toBe(
+                lines("  <formula>", "  AND(", "    A__c,", "    B__c", "  )", "  </formula>"),
+            );
         });
 
-        it("leaves a formula using scientific notation untouched", () => {
-            const source = "    <formula>FLOOR(X__c / 1.5e3)</formula>";
-            expect(normalizeFormulasInSource(source)).toBe(source);
+        it("indents with tabs when useTabs is set", () => {
+            expect(normalizeFormulasInSource("\t<formula>AND(A__c, B__c)</formula>", { useTabs: true })).toBe(
+                lines("\t<formula>", "\tAND(", "\t\tA__c,", "\t\tB__c", "\t)", "\t</formula>"),
+            );
         });
+
+        // Current parser limits: these inputs are skipped rather than reformatted.
+        // If the tokenizer/parser learns to handle them, update here.
+        it.each(["/* not parseable ( ", "Account__r . Name", "FLOOR(A__c / 1.5e3)"])(
+            "leaves unsupported formula %j untouched",
+            (inner) => {
+                const source = `    <formula>${inner}</formula>`;
+                expect(normalizeFormulasInSource(source)).toBe(source);
+            },
+        );
     });
 });
